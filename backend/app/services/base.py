@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.services.query import apply_pagination, filter_rows
 from app.store import store
 
 
@@ -16,6 +17,15 @@ class BaseModuleService:
     NEGATIVE_ACTIONS: list[str] = []
     ACTION_HOLD = None
 
+    # 筛选处置凭证（scope credential）策略：
+    # SCOPE_CREDENTIAL_ENABLED 控制该模块是否开放凭证批量核准；
+    # SCOPE_APPROVE_ACTION 是凭证核准实际执行的动作（需在 ACTION_RULES 中）；
+    # SCOPE_SNAPSHOT_FIELDS 是签发后逐字段比对的业务列，任一变化即视为
+    # “值班人当时看到的候选已变化”，旧凭证不自动核准该项。
+    SCOPE_CREDENTIAL_ENABLED: bool = False
+    SCOPE_APPROVE_ACTION: str | None = None
+    SCOPE_SNAPSHOT_FIELDS: list[str] = []
+
     def list_entries(
         self,
         *,
@@ -25,21 +35,38 @@ class BaseModuleService:
         page: int = 1,
         size: int = 20,
     ) -> tuple[list[dict[str, Any]], int]:
-        rows = list(store.rows(self.MODULE))
-        for field, expected in (filters or {}).items():
-            if field in self.LIST_FIELDS:
-                rows = [
-                    row for row in rows
-                    if expected.casefold() in str(row.get(field, "")).casefold()
-                ]
-        if keyword and self.LIST_FIELDS:
-            field = self.LIST_FIELDS[0]
-            rows = [row for row in rows if keyword.casefold() in str(row.get(field, "")).casefold()]
-        if status:
-            rows = [row for row in rows if row.get("status") == status]
+        # 列表与导出共用 app.services.query 的同一套筛选口径。
+        rows = filter_rows(
+            store.rows(self.MODULE),
+            filters=filters,
+            keyword=keyword,
+            status=status,
+            list_fields=self.LIST_FIELDS,
+        )
         total = len(rows)
-        start = (page - 1) * size
-        return rows[start:start + size], total
+        return apply_pagination(rows, page, size), total
+
+    # ----- 筛选处置凭证：薄封装，核心编排见 app.services.scope -----
+
+    def issue_scope_credential(self, **kwargs: Any) -> dict[str, Any]:
+        from app.services.scope import issue_credential
+
+        return issue_credential(self, **kwargs)
+
+    def get_scope_credential(self, token: str) -> dict[str, Any] | None:
+        from app.services.scope import scope_store
+
+        return scope_store.get(token)
+
+    def inspect_scope_credential(self, token: str) -> dict[str, Any]:
+        from app.services.scope import inspect_credential
+
+        return inspect_credential(self, token)
+
+    def approve_scope_credential(self, token: str, **kwargs: Any) -> dict[str, Any]:
+        from app.services.scope import approve_credential
+
+        return approve_credential(token, service=self, **kwargs)
 
     def get_entry(self, entry_id: int) -> dict[str, Any] | None:
         return store.find(self.MODULE, entry_id)
